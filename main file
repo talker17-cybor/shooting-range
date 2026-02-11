@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Raycast Shooting Range</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b1220;color:#e9eefb;font-family:Trebuchet MS,sans-serif}
+  #wrap{height:100%;display:grid;place-items:center}
+  #card{background:#111a2e;padding:10px;border-radius:12px;box-shadow:0 8px 30px rgba(0,0,0,.45)}
+  canvas{display:block;border:2px solid #1f2b4a;background:#0b1220}
+  .hud{display:flex;gap:16px;margin-top:8px;font-size:14px}
+  .btn{margin-left:auto;background:#f5c542;color:#111;border:0;padding:6px 10px;border-radius:8px;font-weight:700;cursor:pointer}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="card">
+    <canvas id="c" width="720" height="420"></canvas>
+    <div class="hud">
+      <div>Score: <span id="score">0</span></div>
+      <div>Time: <span id="time">45</span>s</div>
+      <button class="btn" id="start">Start</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const c = document.getElementById("c");
+const ctx = c.getContext("2d");
+const scoreEl = document.getElementById("score");
+const timeEl = document.getElementById("time");
+const startBtn = document.getElementById("start");
+
+const map = [
+  "############",
+  "#..........#",
+  "#..##......#",
+  "#..........#",
+  "#....###...#",
+  "#..........#",
+  "#..........#",
+  "#..##......#",
+  "#..........#",
+  "#......##..#",
+  "#..........#",
+  "############"
+];
+
+const MW = map[0].length, MH = map.length;
+const FOV = Math.PI / 3;
+const RAYS = 240;
+const MAX_DIST = 20;
+
+let px=2.5, py=2.5, pa=0;
+let score=0, time=45, running=false, timerId=null;
+let mouseLocked=false;
+
+let target = { x: 9.5, y: 9.5, r: 0.35, alive:true };
+
+function inWall(x,y){
+  const mx = Math.floor(x), my = Math.floor(y);
+  if (mx<0||my<0||mx>=MW||my>=MH) return true;
+  return map[my][mx] === "#";
+}
+
+function spawnTarget(){
+  while(true){
+    const x = Math.random()*(MW-2)+1;
+    const y = Math.random()*(MH-2)+1;
+    if (!inWall(x,y) && Math.hypot(x-px,y-py)>3){
+      target.x=x; target.y=y; target.alive=true; break;
+    }
+  }
+}
+
+function castRay(angle){
+  let sin = Math.sin(angle), cos = Math.cos(angle);
+  let dist = 0;
+  while(dist < MAX_DIST){
+    const x = px + cos*dist;
+    const y = py + sin*dist;
+    if (inWall(x,y)) return dist;
+    dist += 0.02;
+  }
+  return MAX_DIST;
+}
+
+function draw3D(){
+  ctx.clearRect(0,0,c.width,c.height);
+  // sky
+  ctx.fillStyle="#0b1220";
+  ctx.fillRect(0,0,c.width,c.height/2);
+  // floor
+  ctx.fillStyle="#09101c";
+  ctx.fillRect(0,c.height/2,c.width,c.height/2);
+
+  for(let i=0;i<RAYS;i++){
+    const rayAng = pa - FOV/2 + (i/RAYS)*FOV;
+    const dist = castRay(rayAng);
+    const corrected = dist * Math.cos(rayAng-pa);
+    const h = Math.min(c.height, (c.height*1.2)/corrected);
+    const shade = Math.max(40, 200 - corrected*18);
+    ctx.fillStyle = `rgb(${shade},${shade},${shade})`;
+    const x = (i/RAYS)*c.width;
+    ctx.fillRect(x, (c.height-h)/2, c.width/RAYS+1, h);
+  }
+
+  // target billboard
+  if (target.alive){
+    const dx = target.x - px, dy = target.y - py;
+    const dist = Math.hypot(dx,dy);
+    const angleTo = Math.atan2(dy,dx);
+    let rel = angleTo - pa;
+    while(rel<-Math.PI) rel+=Math.PI*2;
+    while(rel> Math.PI) rel-=Math.PI*2;
+    if (Math.abs(rel) < FOV/2){
+      const screenX = (rel + FOV/2) / FOV * c.width;
+      const size = (c.height*0.8)/(dist);
+      ctx.fillStyle="#f1f1f1";
+      ctx.beginPath();
+      ctx.arc(screenX, c.height/2, size*0.22, 0, Math.PI*2);
+      ctx.fill();
+      ctx.fillStyle="#e74c3c";
+      ctx.beginPath();
+      ctx.arc(screenX, c.height/2, size*0.14, 0, Math.PI*2);
+      ctx.fill();
+    }
+  }
+
+  // crosshair
+  ctx.strokeStyle="rgba(255,255,255,0.4)";
+  ctx.beginPath();
+  ctx.moveTo(c.width/2-8, c.height/2);
+  ctx.lineTo(c.width/2+8, c.height/2);
+  ctx.moveTo(c.width/2, c.height/2-8);
+  ctx.lineTo(c.width/2, c.height/2+8);
+  ctx.stroke();
+}
+
+function move(dx,dy){
+  const nx = px+dx, ny=py+dy;
+  if (!inWall(nx,py)) px=nx;
+  if (!inWall(px,ny)) py=ny;
+}
+
+function shoot(){
+  if (!running || !target.alive) return;
+  const dx = target.x - px, dy = target.y - py;
+  const dist = Math.hypot(dx,dy);
+  const ang = Math.atan2(dy,dx);
+  let diff = Math.abs(((ang - pa + Math.PI*3)%(Math.PI*2)) - Math.PI);
+  if (diff < 0.08 && dist < MAX_DIST){
+    score += Math.max(5, Math.floor(40/dist));
+    scoreEl.textContent = score;
+    target.alive=false;
+    setTimeout(spawnTarget, 300);
+  }
+}
+
+function start(){
+  if (running) return;
+  running=true;
+  time=45; score=0;
+  scoreEl.textContent=score;
+  timeEl.textContent=time;
+  spawnTarget();
+  timerId=setInterval(()=>{
+    time--; timeEl.textContent=time;
+    if (time<=0){
+      running=false;
+      clearInterval(timerId); timerId=null;
+      alert("Time! Score: "+score);
+    }
+  },1000);
+}
+
+document.addEventListener("keydown", e=>{
+  const k = e.key.toLowerCase();
+  if (!running) return;
+  const speed = 0.12;
+  if (k==="w") move(Math.cos(pa)*speed, Math.sin(pa)*speed);
+  if (k==="s") move(-Math.cos(pa)*speed, -Math.sin(pa)*speed);
+  if (k==="a") move(Math.cos(pa-Math.PI/2)*speed, Math.sin(pa-Math.PI/2)*speed);
+  if (k==="d") move(Math.cos(pa+Math.PI/2)*speed, Math.sin(pa+Math.PI/2)*speed);
+  if (k===" ") shoot();
+});
+
+c.addEventListener("click", ()=>{
+  if (!mouseLocked) c.requestPointerLock();
+  shoot();
+});
+
+document.addEventListener("pointerlockchange", ()=>{
+  mouseLocked = document.pointerLockElement === c;
+});
+
+document.addEventListener("mousemove", e=>{
+  if (!mouseLocked) return;
+  pa += e.movementX * 0.0025;
+});
+
+startBtn.addEventListener("click", start);
+
+function loop(){
+  draw3D();
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
